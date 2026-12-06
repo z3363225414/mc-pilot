@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+renders/
+textures/
+*.blend
+*.blend1
+audio/mix_raw.wav
+audio/mix.wav
+audio/*.mp3
+audio/jesse_1.wav
+audio/petra_1.wav
+audio/steve_1.wav

@@ -1,0 +1,151 @@
+name: Cloud Blender 3D Render (20-Way Parallel)
+
+on:
+  workflow_dispatch:
+    inputs:
+      samples:
+        description: "Cycles samples per pixel (OIDN denoised)"
+        required: false
+        default: "20"
+      fps:
+        description: "Output FPS: 60 (1200 frames, 60/shard) or 30 (600 frames, 30/shard)"
+        required: false
+        default: "60"
+      release_tag:
+        description: "GitHub Release tag"
+        required: false
+        default: "pilot-v1"
+
+permissions:
+  contents: write
+
+jobs:
+  render:
+    name: Render Shard ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Blender 4.2.9 Linux
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: /tmp/blender-4.2.9-linux-x64
+          key: blender-4.2.9-linux-x64-v1
+
+      - name: Install Blender 4.2.9 & system libs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libx11-6 libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libsm6 libxkbcommon0 ffmpeg
+          if [ ! -x /tmp/blender-4.2.9-linux-x64/blender ]; then
+            curl -L --retry 3 -o /tmp/blender.tar.xz https://download.blender.org/release/Blender4.2/blender-4.2.9-linux-x64.tar.xz
+            tar -xf /tmp/blender.tar.xz -C /tmp
+            rm -f /tmp/blender.tar.xz
+          fi
+          /tmp/blender-4.2.9-linux-x64/blender --version
+
+      - name: Render shard ${{ matrix.shard }}
+        run: |
+          SHARD=${{ matrix.shard }}
+          FPS=${{ inputs.fps || '60' }}
+          SAMPLES=${{ inputs.samples || '20' }}
+          if [ "$FPS" = "30" ]; then
+            STEP=2
+          else
+            STEP=1
+          fi
+          START=$((SHARD * 60 + 1))
+          END=$((START + 59))
+          mkdir -p /tmp/frames /tmp/out
+          echo "Rendering frames $START..$END (step $STEP -> ${FPS}fps) at $SAMPLES samples (Cycles CPU + OIDN)"
+          /tmp/blender-4.2.9-linux-x64/blender --background --python blender_src/build_scene.py -- \
+            --mode range --start "$START" --end "$END" --step "$STEP" --device CPU --samples "$SAMPLES" --outdir /tmp/frames
+
+          PAD=$(printf "%02d" "$SHARD")
+          ffmpeg -y -framerate "$FPS" -start_number 0 -i /tmp/frames/frame_%04d.png \
+            -c:v libx264 -preset medium -crf 11 -pix_fmt yuv420p \
+            -video_track_timescale 15360 "/tmp/out/shard_${PAD}.mp4"
+
+          if [ "$SHARD" = "12" ] && [ -f /tmp/frames/frame_0015.png ]; then
+            cp /tmp/frames/frame_0015.png /tmp/out/poster_slash.png
+          fi
+          if [ "$SHARD" = "16" ] && [ -f /tmp/frames/frame_0002.png ]; then
+            cp /tmp/frames/frame_0002.png /tmp/out/poster_steve.png
+          fi
+          ls -lh /tmp/out
+
+      - name: Upload shard artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: shard-${{ matrix.shard }}
+          path: /tmp/out/
+          retention-days: 3
+
+  assemble:
+    name: Assemble Master Video & Release
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install FFmpeg & Noto CJK fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-cjk
+
+      - name: Download all shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: shard-*
+          path: /tmp/shards
+          merge-multiple: true
+
+      - name: Concatenate 20 shards via 90kHz MPEG-TS & mix master audio
+        run: |
+          FPS=${{ inputs.fps || '60' }}
+          mkdir -p /tmp/ts /tmp/release
+          > /tmp/ts_list.txt
+          for i in $(seq -w 0 19); do
+            IN="/tmp/shards/shard_${i}.mp4"
+            test -f "$IN"
+            ffmpeg -y -i "$IN" -map 0:v -c:v copy -bsf:v h264_mp4toannexb -f mpegts "/tmp/ts/shard_${i}.ts"
+            echo "file '/tmp/ts/shard_${i}.ts'" >> /tmp/ts_list.txt
+          done
+
+          # 1. Clean high-bitrate master (no burned-in subtitles)
+          ffmpeg -y -f concat -safe 0 -i /tmp/ts_list.txt -i audio/mix.m4a \
+            -map 0:v -map 1:a -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p \
+            -r "$FPS" -video_track_timescale 15360 -c:a copy -shortest -movflags +faststart \
+            "/tmp/release/mc-pilot-1080p${FPS}-clean.mp4"
+
+          # 2. Cinema subtitled master (burn ASS subtitles)
+          ffmpeg -y -f concat -safe 0 -i /tmp/ts_list.txt -i audio/mix.m4a \
+            -map 0:v -map 1:a -vf "ass=audio/subtitles.ass" \
+            -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p \
+            -r "$FPS" -video_track_timescale 15360 -c:a copy -shortest -movflags +faststart \
+            "/tmp/release/mc-pilot-1080p${FPS}-subbed.mp4"
+
+          # Verify frame count & FPS
+          ffprobe -v error -select_streams v:0 -count_frames \
+            -show_entries stream=width,height,r_frame_rate,avg_frame_rate,nb_read_frames \
+            -of default=noprint_wrappers=1 "/tmp/release/mc-pilot-1080p${FPS}-subbed.mp4"
+
+          cp audio/subtitles.srt /tmp/release/mc-pilot.srt
+          if [ -f /tmp/shards/poster_slash.png ]; then cp /tmp/shards/poster_slash.png /tmp/release/cover.png; fi
+          if [ -f /tmp/shards/poster_steve.png ]; then cp /tmp/shards/poster_steve.png /tmp/release/cover_steve.png; fi
+          ls -lh /tmp/release
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ inputs.release_tag || 'pilot-v1' }}"
+          gh release delete "$TAG" --yes 2>/dev/null || true
+          gh release create "$TAG" /tmp/release/* \
+            --title "MC 3D Blender Cinematic Pilot ($TAG)" \
+            --notes "20s 1080p Cycles + OIDN + Motion Blur + Multi-character dialogue & Foley pilot."

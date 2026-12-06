@@ -1,0 +1,16 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Cinema,Noto Sans CJK SC,46,&H00F8FAFC&,&H000000FF&,&H0012161F&,&H80000000&,1,0,0,0,100,100,1.5,0,1,2.6,1.8,2,80,80,58,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:01.15,0:00:03.70,Cinema,,0,0,0,,{\fad(120,180)\c&H00B5E8FF&}杰西：{\c&H00F8FAFC&}这里……安静得有点不对劲。
+Dialogue: 0,0:00:04.45,0:00:07.23,Cinema,,0,0,0,,{\fad(120,180)\c&H0094B8FF&}佩特拉：{\c&H00F8FAFC&}别放松！前面高台上有东西！
+Dialogue: 0,0:00:15.55,0:00:18.64,Cinema,,0,0,0,,{\fad(120,180)\c&H00FFE699&}史蒂夫：{\c&H00F8FAFC&}还好赶上了。跟紧我！
